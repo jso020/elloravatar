@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minecraft Skin Editor Vibe</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #2c3e50; font-family: sans-serif; }
+        #ui-container { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: rgba(0,0,0,0.5); padding: 10px 15px; border-radius: 10px; flex-wrap: wrap; justify-content: center; width: 95%; max-width: 1000px; }
+        button, input[type="color"], input[type="range"] { cursor: pointer; height: 40px; border: none; border-radius: 5px; font-weight: bold; transition: background 0.2s; padding: 0 15px; font-size: 14px; }
+        button { background: #34495e; color: white; border: 2px solid transparent; }
+        button:hover { background: #465c73; }
+        button.active-tool { background: #27ae60; border-color: #2ecc71; }
+        
+        .color-group { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-right: 10px; }
+        .color-group label { color: white; font-size: 10px; font-weight: bold; text-transform: uppercase; }
+        input[type="color"] { width: 40px; height: 25px; padding: 0; background: transparent; }
+        input[type="range"] { width: 60px; height: 10px; padding: 0; margin-top: 5px; accent-color: #3498db; }
+
+        #layerBtn { background: #8e44ad; }
+        #layerBtn:hover { background: #9b59b6; }
+        #undoBtn { background: #f39c12; }
+        #undoBtn:hover { background: #e67e22; }
+        #loadBtn { background: #2980b9; }
+        #loadBtn:hover { background: #3498db; }
+        #exportBtn { background: #c0392b; }
+        #exportBtn:hover { background: #a53125; }
+        #animBtn { background: #16a085; }
+        #animBtn:hover { background: #1abc9c; }
+        
+        #skinCanvas { position: absolute; top: 10px; left: 10px; border: 2px solid #fff; width: 128px; height: 128px; image-rendering: pixelated; background: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2NkYGD4z8DAwMgAI0AMDA4YAQEX9QAAAABJRU5ErkJggg==') repeat; background-size: 16px; }
+        .hint { position: absolute; top: 10px; right: 10px; color: white; background: rgba(0,0,0,0.5); padding: 10px; border-radius: 5px; text-align: right; font-size: 14px; }
+    </style>
+</head>
+<body>
+
+    <canvas id="skinCanvas" width="64" height="64"></canvas>
+    <div class="hint">Left-Click: Paint/Erase<br>Right-Click: Rotate<br>Scroll: Zoom<br>Ctrl+Z: Undo</div>
+
+    <input type="file" id="fileInput" accept="image/png" style="display: none;">
+
+    <div id="ui-container">
+        <div class="color-group">
+            <input type="color" id="colorPicker" value="#e74c3c" title="Choose color">
+            <input type="range" id="opacitySlider" min="0.1" max="1" step="0.1" value="1" title="Opacity">
+        </div>
+
+        <button id="paintBtn" class="active-tool">Tool: Paint</button>
+        <button id="eraseBtn">Tool: Erase</button>
+        <button id="layerBtn">Edit: Base Layer</button>
+        <button id="visibilityBtn">Outer Layer: ON</button>
+        <button id="poseBtn">Pose: Normal</button>
+        <button id="animBtn">Walk: Off</button>
+        <button id="gridBtn">Grid: Off</button>
+        <button id="undoBtn">Undo</button>
+        <button id="loadBtn">Load (.png)</button>
+        <button id="exportBtn">Export (.png)</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        // --- 1. SET UP THE 2D SKIN CANVAS ---
+        const canvas = document.getElementById('skinCanvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.clearRect(0, 0, 64, 64);
+
+        ctx.fillStyle = '#f1c27d'; ctx.fillRect(0, 0, 32, 16); 
+        ctx.fillStyle = '#000000'; ctx.fillRect(9, 11, 2, 2); ctx.fillRect(13, 11, 2, 2); 
+        ctx.fillStyle = '#00bcd4'; ctx.fillRect(16, 16, 24, 16); 
+        ctx.fillStyle = '#f1c27d'; ctx.fillRect(40, 16, 16, 16); ctx.fillRect(32, 48, 16, 16); 
+        ctx.fillStyle = '#1e3a8a'; ctx.fillRect(0, 16, 16, 16); ctx.fillRect(16, 48, 16, 16); 
+        
+        // Semi-transparent glasses on outer layer to prove it works!
+        ctx.fillStyle = 'rgba(41, 128, 185, 0.6)'; ctx.fillRect(40, 10, 8, 3);
+
+        // --- 2. GRID TEXTURE ---
+        const gridCanvas = document.createElement('canvas'); gridCanvas.width = 512; gridCanvas.height = 512;
+        const gCtx = gridCanvas.getContext('2d');
+        gCtx.strokeStyle = 'rgba(0, 0, 0, 0.4)'; gCtx.lineWidth = 2; gCtx.beginPath();
+        for(let i=0; i<=512; i+=8) { gCtx.moveTo(i, 0); gCtx.lineTo(i, 512); gCtx.moveTo(0, i); gCtx.lineTo(512, i); }
+        gCtx.stroke();
+        const gridTexture = new THREE.CanvasTexture(gridCanvas); gridTexture.magFilter = THREE.NearestFilter;
+        const gridMaterial = new THREE.MeshBasicMaterial({ map: gridTexture, transparent: true, visible: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+
+        // --- 3. SET UP 3D SCENE ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 25; camera.position.y = 0;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight); renderer.domElement.style.touchAction = 'none'; 
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }; controls.enablePan = false; 
+        document.addEventListener('contextmenu', event => event.preventDefault());
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.5); dirLight.position.set(10, 10, 10); scene.add(dirLight);
+
+        // --- 4. CREATE THE AVATAR WITH JOINTS ---
+        const texture = new THREE.CanvasTexture(canvas); texture.magFilter = THREE.NearestFilter;
+        const material = new THREE.MeshStandardMaterial({ map: texture, transparent: true, alphaTest: 0.1, side: THREE.DoubleSide });
+        
+        const avatar = new THREE.Group(); scene.add(avatar);
+        const bodyGroups = {}; const innerMeshes = []; const outerMeshes = [];
+
+        function setUVs(geometry, uvsMap) {
+            const uvs = geometry.attributes.uv.array;
+            const mapFace = (faceIndex, x, y, width, height) => {
+                const u0 = x / 64, v0 = 1 - ((y + height) / 64), u1 = (x + width) / 64, v1 = 1 - (y / 64);
+                const i = faceIndex * 8; 
+                uvs[i] = u0; uvs[i+1] = v1; uvs[i+2] = u1; uvs[i+3] = v1; uvs[i+4] = u0; uvs[i+5] = v0; uvs[i+6] = u1; uvs[i+7] = v0; 
+            };
+            mapFace(0, uvsMap.right[0], uvsMap.right[1], uvsMap.d, uvsMap.h); mapFace(1, uvsMap.left[0], uvsMap.left[1], uvsMap.d, uvsMap.h);
+            mapFace(2, uvsMap.top[0], uvsMap.top[1], uvsMap.w, uvsMap.d); mapFace(3, uvsMap.bottom[0], uvsMap.bottom[1], uvsMap.w, uvsMap.d);
+            mapFace(4, uvsMap.front[0], uvsMap.front[1], uvsMap.w, uvsMap.h); mapFace(5, uvsMap.back[0], uvsMap.back[1], uvsMap.w, uvsMap.h);
+        }
+
+        function createBodyPart(name, w, h, d, x, y, z, innerMap, outerMap, pivotOffsetY = 0) {
+            const group = new THREE.Group(); 
+            group.position.set(x, y + pivotOffsetY, z); 
+            
+            innerMap.w = w; innerMap.h = h; innerMap.d = d; outerMap.w = w; outerMap.h = h; outerMap.d = d;
+
+            const innerGeo = new THREE.BoxGeometry(w, h, d); 
+            innerGeo.translate(0, -pivotOffsetY, 0); 
+            setUVs(innerGeo, innerMap);
+            const innerMesh = new THREE.Mesh(innerGeo, material); innerMesh.add(new THREE.Mesh(innerGeo, gridMaterial));
+            group.add(innerMesh); innerMeshes.push(innerMesh);
+
+            const outerGeo = new THREE.BoxGeometry(w * 1.06, h * 1.06, d * 1.06); 
+            outerGeo.translate(0, -pivotOffsetY, 0); 
+            setUVs(outerGeo, outerMap);
+            const outerMesh = new THREE.Mesh(outerGeo, material); outerMesh.add(new THREE.Mesh(outerGeo, gridMaterial));
+            group.add(outerMesh); outerMeshes.push(outerMesh);
+
+            avatar.add(group); bodyGroups[name] = group;
+        }
+
+        createBodyPart('head', 8, 8, 8, 0, 10, 0, 
+            { right: [0, 8], left: [16, 8], top: [8, 0], bottom: [16, 0], front: [8, 8], back: [24, 8] }, { right: [32, 8], left: [48, 8], top: [40, 0], bottom: [48, 0], front: [40, 8], back: [56, 8] }, -4);
+        createBodyPart('torso', 8, 12, 4, 0, 0, 0, 
+            { right: [16, 20], left: [28, 20], top: [20, 16], bottom: [28, 16], front: [20, 20], back: [32, 20] }, { right: [16, 36], left: [28, 36], top: [20, 32], bottom: [28, 32], front: [20, 36], back: [32, 36] }, 0);
+        createBodyPart('rightArm', 4, 12, 4, -6, 0, 0, 
+            { right: [40, 20], left: [48, 20], top: [44, 16], bottom: [48, 16], front: [44, 20], back: [52, 20] }, { right: [40, 36], left: [48, 36], top: [44, 32], bottom: [48, 32], front: [44, 36], back: [52, 36] }, 6);
+        createBodyPart('leftArm', 4, 12, 4, 6, 0, 0, 
+            { right: [32, 52], left: [40, 52], top: [36, 48], bottom: [40, 48], front: [36, 52], back: [44, 52] }, { right: [48, 52], left: [56, 52], top: [52, 48], bottom: [56, 48], front: [52, 52], back: [60, 52] }, 6);
+        createBodyPart('rightLeg', 4, 12, 4, -2, -12, 0, 
+            { right: [0, 20], left: [8, 20], top: [4, 16], bottom: [8, 16], front: [4, 20], back: [12, 20] }, { right: [0, 36], left: [8, 36], top: [4, 32], bottom: [8, 32], front: [4, 36], back: [12, 36] }, 6);
+        createBodyPart('leftLeg', 4, 12, 4, 2, -12, 0, 
+            { right: [16, 52], left: [24, 52], top: [20, 48], bottom: [24, 48], front: [20, 52], back: [28, 52] }, { right: [0, 52], left: [8, 52], top: [4, 48], bottom: [8, 48], front: [4, 52], back: [12, 52] }, 6);
+
+        // --- 5. UI CONTROLS & STATE ---
+        let currentTool = 'paint'; let currentLayer = 'base'; 
+
+        document.getElementById('paintBtn').addEventListener('click', (e) => { currentTool = 'paint'; e.target.classList.add('active-tool'); document.getElementById('eraseBtn').classList.remove('active-tool'); });
+        document.getElementById('eraseBtn').addEventListener('click', (e) => { currentTool = 'erase'; e.target.classList.add('active-tool'); document.getElementById('paintBtn').classList.remove('active-tool'); });
+
+        document.getElementById('layerBtn').addEventListener('click', (e) => {
+            currentLayer = (currentLayer === 'base') ? 'outer' : 'base';
+            e.target.innerText = (currentLayer === 'base') ? 'Edit: Base Layer' : 'Edit: Outer Layer';
+            e.target.style.background = (currentLayer === 'base') ? '#8e44ad' : '#e74c3c';
+        });
+
+        let isOuterVisible = true;
+        document.getElementById('visibilityBtn').addEventListener('click', (e) => {
+            isOuterVisible = !isOuterVisible; e.target.innerText = isOuterVisible ? 'Outer Layer: ON' : 'Outer Layer: OFF';
+            outerMeshes.forEach(mesh => mesh.visible = isOuterVisible);
+        });
+
+        let isSpread = false;
+        document.getElementById('poseBtn').addEventListener('click', (e) => {
+            isSpread = !isSpread; e.target.innerText = isSpread ? 'Pose: Spread' : 'Pose: Normal';
+            bodyGroups.rightArm.position.x = isSpread ? -9 : -6; bodyGroups.leftArm.position.x = isSpread ? 9 : 6;
+            bodyGroups.rightLeg.position.x = isSpread ? -5 : -2; bodyGroups.leftLeg.position.x = isSpread ? 5 : 2;
+        });
+
+        let isGridOn = false;
+        document.getElementById('gridBtn').addEventListener('click', (e) => {
+            isGridOn = !isGridOn; e.target.innerText = isGridOn ? 'Grid: On' : 'Grid: Off'; gridMaterial.visible = isGridOn; 
+        });
+
+        let isWalking = false;
+        document.getElementById('animBtn').addEventListener('click', (e) => {
+            isWalking = !isWalking; 
+            e.target.innerText = isWalking ? 'Walk: On' : 'Walk: Off';
+            e.target.style.background = isWalking ? '#f1c40f' : '#16a085';
+        });
+
+        // --- 6. UNDO & LOAD ---
+        const undoStack = []; const MAX_UNDO = 30; 
+        function saveCanvasState() { if (undoStack.length >= MAX_UNDO) undoStack.shift(); undoStack.push(ctx.getImageData(0, 0, 64, 64)); }
+        function triggerUndo() { if (undoStack.length > 0) { ctx.putImageData(undoStack.pop(), 0, 0); texture.needsUpdate = true; } }
+        document.getElementById('undoBtn').addEventListener('click', triggerUndo);
+        window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); triggerUndo(); }});
+
+        const fileInput = document.getElementById('fileInput');
+        document.getElementById('loadBtn').addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0]; if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                const img = new Image();
+                img.onload = function() { saveCanvasState(); ctx.clearRect(0, 0, 64, 64); ctx.drawImage(img, 0, 0, 64, 64); texture.needsUpdate = true; }
+                img.src = event.target.result;
+            }
+            reader.readAsDataURL(file); e.target.value = ''; 
+        });
+
+        // --- 7. PAINTING LOGIC (WITH ALPHA SUPPORT) ---
+        const raycaster = new THREE.Raycaster(); const mouse = new THREE.Vector2(); 
+        const colorPicker = document.getElementById('colorPicker');
+        const opacitySlider = document.getElementById('opacitySlider');
+        let isDrawing = false; let hasSavedStateThisStroke = false; 
+
+        // Helper to convert hex (#ff0000) to rgba(255, 0, 0, 0.5)
+        function hexToRgba(hex, alpha) {
+            const r = parseInt(hex.substring(1, 3), 16);
+            const g = parseInt(hex.substring(3, 5), 16);
+            const b = parseInt(hex.substring(5, 7), 16);
+            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+
+        function applyTool(event) {
+            if (!isDrawing) return;
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1; mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            
+            const targetArray = (currentLayer === 'base') ? innerMeshes : outerMeshes;
+            const intersects = raycaster.intersectObjects(targetArray, false);
+
+            if (intersects.length > 0 && intersects[0].uv) {
+                if (!hasSavedStateThisStroke) { saveCanvasState(); hasSavedStateThisStroke = true; }
+                const uv = intersects[0].uv;
+                const x = Math.floor(uv.x * 64); const y = Math.floor((1 - uv.y) * 64);
+                
+                if (currentTool === 'erase') { 
+                    ctx.clearRect(x, y, 1, 1); 
+                } else { 
+                    // Clear the pixel FIRST so we don't accidentally stack opacities and make it solid
+                    ctx.clearRect(x, y, 1, 1);
+                    ctx.fillStyle = hexToRgba(colorPicker.value, opacitySlider.value); 
+                    ctx.fillRect(x, y, 1, 1); 
+                }
+                texture.needsUpdate = true;
+            }
+        }
+
+        window.addEventListener('pointerdown', (e) => { if (e.button === 0 && e.target === renderer.domElement) { isDrawing = true; hasSavedStateThisStroke = false; applyTool(e); }});
+        window.addEventListener('pointermove', applyTool);
+        window.addEventListener('pointerup', (e) => { if (e.button === 0) isDrawing = false; });
+
+        // --- 8. ANIMATION LOOP & EXPORT ---
+        const clock = new THREE.Clock(); 
+
+        function animate() { 
+            requestAnimationFrame(animate); 
+            controls.update(); 
+            
+            if (isWalking) {
+                const t = clock.getElapsedTime() * 5; 
+                bodyGroups.rightArm.rotation.x = Math.sin(t) * 0.8; bodyGroups.leftArm.rotation.x = -Math.sin(t) * 0.8;
+                bodyGroups.rightLeg.rotation.x = -Math.sin(t) * 0.8; bodyGroups.leftLeg.rotation.x = Math.sin(t) * 0.8;
+                bodyGroups.head.rotation.y = Math.sin(t * 0.5) * 0.2; 
+            } else {
+                bodyGroups.rightArm.rotation.x = 0; bodyGroups.leftArm.rotation.x = 0;
+                bodyGroups.rightLeg.rotation.x = 0; bodyGroups.leftLeg.rotation.x = 0;
+                bodyGroups.head.rotation.y = 0;
+            }
+
+            renderer.render(scene, camera); 
+        } 
+        animate();
+
+        document.getElementById('exportBtn').addEventListener('click', () => {
+            const link = document.createElement('a'); link.download = 'my_custom_skin.png'; link.href = canvas.toDataURL('image/png'); link.click();
+        });
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+    </script>
+</body>
+</html>
